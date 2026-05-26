@@ -28,7 +28,7 @@ It demonstrates practical skills in:
 - Show total received messages
 - Show the latest received message time
 - View formatted JSON details
-- Filter selected message details by TableID
+- Filter selected message details by JSON field and optional value
 - Copy message details to clipboard
 - Export captured messages as CSV
 - Export captured messages as JSON
@@ -88,7 +88,7 @@ Open that URL in your browser.
 3. Incoming messages will appear in the **Messages** panel.
 4. Select a message to view its details.
 5. The selected message will be displayed in formatted JSON when possible.
-6. Use the **Filter TableID** field to inspect a specific table inside the selected message.
+6. Use the Field and Value filters to search for specific information inside the selected JSON message.
 7. Click **Copy Details** to copy the selected payload.
 8. Click **Export CSV** or **Export JSON** to download captured messages.
 9. Click **Clear** to remove the captured messages from the interface.
@@ -116,6 +116,11 @@ websocket-feed-monitor/
 ├── public/
 │
 ├── src/
+│   ├── utils/
+│   │   ├── exportUtils.js
+│   │   ├── messageFilter.js
+│   │   └── messageParser.js
+│   │
 │   ├── App.jsx
 │   ├── App.css
 │   ├── index.css
