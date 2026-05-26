@@ -1,75 +1,40 @@
 import { useState } from "react";
 import "./App.css";
 
+import { parseMessage } from "./utils/messageParser";
+import { findObjectsByField } from "./utils/messageFilter";
+import {
+  buildCsvExport,
+  buildJsonExport,
+  downloadFile,
+  getExportFileName,
+} from "./utils/exportUtils";
+
 function App() {
   const [wsUrl, setWsUrl] = useState("");
   const [status, setStatus] = useState("Disconnected");
   const [socket, setSocket] = useState(null);
   const [messages, setMessages] = useState([]);
   const [selectedMessage, setSelectedMessage] = useState(null);
-  const [tableFilter, setTableFilter] = useState("");
+  const [filterField, setFilterField] = useState("");
+  const [filterValue, setFilterValue] = useState("");
+  const [lastMessageTime, setLastMessageTime] = useState("");
+  const [copied, setCopied] = useState(false);
 
-  const parseMessage = (data) => {
-    try {
-      return JSON.parse(data);
-    } catch {
-      return null;
-    }
-  };
+  const addMessage = (raw) => {
+    const now = new Date();
 
-  const extractTableRows = (root) => {
-    const result = [];
-
-    if (!root || typeof root !== "object") return result;
-
-    const addTable = (id, payload) => {
-      if (id !== undefined && id !== null) {
-        result.push({
-          tableId: String(id),
-          payload,
-        });
-      }
+    const newMessage = {
+      id: Date.now() + Math.random(),
+      time: now.toLocaleTimeString(),
+      isoTime: now.toISOString(),
+      raw,
+      parsed: parseMessage(raw),
     };
 
-    // Case 1: root.baccarat.tables, root.roulette.tables, etc.
-    for (const value of Object.values(root)) {
-      if (value && typeof value === "object" && Array.isArray(value.tables)) {
-        value.tables.forEach((table) => {
-          const id = table.TableID ?? table.tableId ?? table.table_id;
-          addTable(id, table);
-        });
-      }
-    }
-
-    // Case 2: root.data as a map of tables
-    if (root.data && typeof root.data === "object" && !Array.isArray(root.data)) {
-      Object.entries(root.data).forEach(([id, table]) => {
-        const payload = table?.mess?.data || table;
-        addTable(id, payload);
-      });
-    }
-
-    // Case 3: deep search fallback for TableID/tableId/table_id
-    const walk = (node) => {
-      if (!node || typeof node !== "object") return;
-
-      if (Array.isArray(node)) {
-        node.forEach(walk);
-        return;
-      }
-
-      const id = node.TableID ?? node.tableId ?? node.table_id;
-
-      if (id !== undefined && id !== null) {
-        addTable(id, node);
-      }
-
-      Object.values(node).forEach(walk);
-    };
-
-    walk(root);
-
-    return result;
+    setMessages((prev) => [...prev, newMessage]);
+    setSelectedMessage((prevSelected) => prevSelected || newMessage);
+    setLastMessageTime(newMessage.time);
   };
 
   const getDetailsContent = () => {
@@ -81,21 +46,23 @@ function App() {
       return selectedMessage.raw;
     }
 
-    if (!tableFilter.trim()) {
+    if (!filterField.trim()) {
       return JSON.stringify(selectedMessage.parsed, null, 2);
     }
 
-    const tables = extractTableRows(selectedMessage.parsed);
-
-    const found = tables.find(
-      (table) => String(table.tableId) === tableFilter.trim()
+    const results = findObjectsByField(
+      selectedMessage.parsed,
+      filterField,
+      filterValue
     );
 
-    if (!found) {
-      return `TableID ${tableFilter.trim()} was not found in this message.`;
+    if (!results.length) {
+      return `No results found for field "${filterField}"${
+        filterValue.trim() ? ` with value "${filterValue}"` : ""
+      }.`;
     }
 
-    return JSON.stringify(found.payload, null, 2);
+    return JSON.stringify(results, null, 2);
   };
 
   const connect = () => {
@@ -111,35 +78,15 @@ function App() {
 
     const ws = new WebSocket(wsUrl);
 
-    ws.onopen = () => {
-      setStatus("Connected");
-    };
+    ws.onopen = () => setStatus("Connected");
 
     ws.onmessage = (event) => {
-      const parsed = parseMessage(event.data);
-
-      const newMessage = {
-        id: Date.now() + Math.random(),
-        time: new Date().toLocaleTimeString(),
-        raw: event.data,
-        parsed,
-      };
-
-      setMessages((prev) => [newMessage, ...prev]);
-      setSelectedMessage(newMessage);
+      addMessage(event.data);
     };
 
     ws.onerror = () => {
       setStatus("Connection Error");
-
-      const errorMessage = {
-        id: Date.now() + Math.random(),
-        time: new Date().toLocaleTimeString(),
-        raw: "Connection error detected.",
-        parsed: null,
-      };
-
-      setMessages((prev) => [errorMessage, ...prev]);
+      addMessage("Connection error detected.");
     };
 
     ws.onclose = () => {
@@ -151,85 +98,61 @@ function App() {
   };
 
   const disconnect = () => {
-    if (socket) {
-      socket.close();
-      setSocket(null);
-      setStatus("Disconnected");
-    }
+    if (!socket) return;
+
+    socket.close();
+    setSocket(null);
+    setStatus("Disconnected");
   };
 
   const clearMessages = () => {
     setMessages([]);
     setSelectedMessage(null);
-    setTableFilter("");
-  };
-
-  const downloadFile = (filename, content, type) => {
-    const blob = new Blob([content], { type });
-    const url = URL.createObjectURL(blob);
-
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-
-    URL.revokeObjectURL(url);
+    setFilterField("");
+    setFilterValue("");
+    setLastMessageTime("");
+    setCopied(false);
   };
 
   const exportJSON = () => {
-    if (messages.length === 0) {
+    if (!messages.length) {
       alert("There are no messages to export.");
       return;
     }
 
-    const data = messages.map((msg, index) => ({
-      index: index + 1,
-      time: msg.time,
-      type: msg.parsed ? "JSON" : "Text",
-      raw: msg.raw,
-      parsed: msg.parsed,
-    }));
-
     downloadFile(
-      "websocket-messages.json",
-      JSON.stringify(data, null, 2),
+      getExportFileName(wsUrl, "json"),
+      JSON.stringify(buildJsonExport(messages), null, 2),
       "application/json"
     );
   };
 
   const exportCSV = () => {
-    if (messages.length === 0) {
+    if (!messages.length) {
       alert("There are no messages to export.");
       return;
     }
 
-    const headers = "Index,Time,Type,Raw Message\n";
-
-    const rows = messages
-      .map((msg, index) => {
-        const type = msg.parsed ? "JSON" : "Text";
-        const raw = String(msg.raw).replace(/"/g, '""');
-
-        return `${index + 1},"${msg.time}","${type}","${raw}"`;
-      })
-      .join("\n");
-
-    downloadFile("websocket-messages.csv", headers + rows, "text/csv");
+    downloadFile(
+      getExportFileName(wsUrl, "csv"),
+      buildCsvExport(messages),
+      "text/csv"
+    );
   };
 
   const copyDetails = async () => {
     const text = getDetailsContent();
 
-    if (!text || text === "Select a message to view details.") {
-      alert("Select a message first.");
+    if (text === "Select a message to view details.") {
       return;
     }
 
     try {
       await navigator.clipboard.writeText(text);
-      alert("Details copied to clipboard.");
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
     } catch {
-      alert("Could not copy details.");
+      setCopied(false);
     }
   };
 
@@ -273,7 +196,7 @@ function App() {
 
         <div className="card">
           <h3>Last Message</h3>
-          <p>{messages[0]?.time || "No messages yet"}</p>
+          <p>{lastMessageTime || "No messages yet"}</p>
         </div>
       </div>
 
@@ -282,7 +205,7 @@ function App() {
           <h2>Messages</h2>
 
           <div className="message-list">
-            {messages.length === 0 ? (
+            {!messages.length ? (
               <p className="empty">No messages received yet.</p>
             ) : (
               messages.map((msg, index) => (
@@ -309,12 +232,21 @@ function App() {
             <div className="details-actions">
               <input
                 type="text"
-                placeholder="Filter TableID"
-                value={tableFilter}
-                onChange={(e) => setTableFilter(e.target.value)}
+                placeholder="Field"
+                value={filterField}
+                onChange={(e) => setFilterField(e.target.value)}
               />
 
-              <button onClick={copyDetails}>Copy Details</button>
+              <input
+                type="text"
+                placeholder="Value optional"
+                value={filterValue}
+                onChange={(e) => setFilterValue(e.target.value)}
+              />
+
+              <button onClick={copyDetails}>
+                {copied ? "Copied!" : "Copy Details"}
+              </button>
             </div>
           </div>
 
